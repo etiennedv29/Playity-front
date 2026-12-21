@@ -66,9 +66,10 @@ function AccountComponent(props) {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
+          // Le back identifie l'utilisateur grâce à son token (et non plus grâce à un userId envoyé par le front)
+          Authorization: userData.token,
         },
         body: JSON.stringify({
-          userId,
           username,
           email,
           name,
