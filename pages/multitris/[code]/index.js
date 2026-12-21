@@ -19,6 +19,7 @@ export default function LobbyPage() {
   const gameName = getGameNameFromUrl();
   const userId = useSelector((state) => state.users.value["_id"]);
   const user = useSelector((state) => state.users.value);
+  const token = useSelector((state) => state.users.value["token"]);
   const [partId, setPartId] = useState("");
   let isAdmin = false;
 
@@ -39,11 +40,11 @@ export default function LobbyPage() {
   }, []);
 
   useEffect(() => {
-    if (!router.isReady || !code || !userId) return;
+    if (!router.isReady || !code || !userId || !token) return;
 
+    // Le token est vérifié par le back à la connexion : c'est lui qui identifie le joueur (plus d'userId envoyé par le front)
+    socket.auth = { token };
     socket.connect();
-
-    socket.emit("register", userId);
 
     // Quand un autre joueur rejoint
     socket.on("userJoined", ({ lobby }) => {
@@ -91,7 +92,7 @@ export default function LobbyPage() {
       `${process.env.NEXT_PUBLIC_BACKEND_ADDRESS}/parts/start`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: token },
         body: JSON.stringify({ gameId: game._id, lobbyId: lobby._id }),
       }
     );

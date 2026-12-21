@@ -35,7 +35,12 @@ function Login({changeVisibleModal}) {
   },[changeVisibleModal])
 
   // User connection
-  async function handleSignin(email, password, connectionWithSocials = false) {
+  async function handleSignin(
+    email,
+    password,
+    connectionWithSocials = false,
+    googleToken = ""
+  ) {
     if ((!connectionWithSocials && password === "") || email === "") {
       setMissingFields(true);
       return;
@@ -53,7 +58,13 @@ function Login({changeVisibleModal}) {
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, connectionWithSocials }),
+        // googleToken : jeton fourni par Google, que le back vérifie lui-même auprès de Google
+        body: JSON.stringify({
+          email,
+          password,
+          connectionWithSocials,
+          googleToken,
+        }),
       }
     );
     const data = await response.json();
@@ -93,7 +104,8 @@ function Login({changeVisibleModal}) {
     username,
     password,
     email,
-    connectionWithSocials = false
+    connectionWithSocials = false,
+    googleToken = ""
   ) {
     // Missing fields verification
     if (
@@ -111,6 +123,7 @@ function Login({changeVisibleModal}) {
 
     // Abort signup process if password is not satisfying regex
     if (!connectionWithSocials && !passwordRegex.test(password)) {
+      setCorrectCredentials(!correctCredentials)
       return;
     }
 
@@ -134,6 +147,7 @@ function Login({changeVisibleModal}) {
           username,
           password,
           connectionWithSocials,
+          googleToken,
         }),
       }
     );
@@ -145,8 +159,8 @@ function Login({changeVisibleModal}) {
         dispatch(
           login({
             _id: data._id,
-            firstName,
-            username,
+            firstName: data.firstName,
+            username: data.username,
             token: data.token,
             avatar: data.avatar,
             connectionWithSocials: data.connectionWithSocials,
@@ -360,7 +374,8 @@ function Login({changeVisibleModal}) {
                     googleUserInfo.name,
                     "",
                     googleUserInfo.email,
-                    true
+                    true,
+                    credentialResponse.credential
                   );
                 }}
               />
@@ -467,7 +482,12 @@ function Login({changeVisibleModal}) {
                 text="continue_with"
                 onSuccess={(credentialResponse) => {
                   let googleUserInfo = jwtDecode(credentialResponse.credential);
-                  handleSignin(googleUserInfo.email, "", true);
+                  handleSignin(
+                    googleUserInfo.email,
+                    "",
+                    true,
+                    credentialResponse.credential
+                  );
                 }}
               />
             </div>
