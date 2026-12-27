@@ -64,6 +64,55 @@
   background-color: transparent;
 }
 
+/* Pièce fantôme : la couleur du joueur, très atténuée, avec un fin contour */
+.ghost1 {
+  background-color: rgba(245, 194, 66, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(245, 194, 66, 0.45);
+}
+
+.ghost2 {
+  background-color: rgba(255, 107, 107, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.45);
+}
+
+.ghost3 {
+  background-color: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.45);
+}
+
+.ghost4 {
+  background-color: rgba(110, 181, 255, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(110, 181, 255, 0.45);
+}
+
+/* Panneau des prochaines pièces */
+.nextPiecesPanel {
+  --next-cell: 18px;
+  align-self: flex-start;
+  box-sizing: border-box;
+  width: 150px;
+  padding: 14px 10px 18px 10px;
+  background-color: #041122;
+  border: 1px solid white;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.nextPiecesTitle {
+  margin: 0 0 4px 0;
+  color: white;
+  font-size: 20px;
+  text-align: center;
+}
+
+.nextPiece {
+  display: grid;
+  grid-auto-rows: var(--next-cell);
+  gap: 1px;
+}
+
 .gameScores {
   display: flex;
   flex-direction: column;
@@ -318,5 +367,17 @@
   .personalScores,
   .teamScores {
     padding: 0 5px;
+  }
+
+  /* Sur téléphone en paysage : panneau plus petit, à côté de la grille */
+  .nextPiecesPanel {
+    --next-cell: 10px;
+    width: 80px;
+    padding: 8px 6px 10px 6px;
+    gap: 8px;
+  }
+
+  .nextPiecesTitle {
+    font-size: 12px;
   }
 }

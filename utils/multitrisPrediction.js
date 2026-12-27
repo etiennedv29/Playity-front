@@ -66,7 +66,56 @@ const isPositionFree = (fixedGrid, otherPieces, shape, row, col) => {
 };
 
 /**
- * Applique l'action voulue ("left", "right", "down" ou "rotate") à la pièce du joueur.
+ * Position la plus basse que la pièce peut atteindre en tombant tout droit (même règle que la chute immédiate du back).
+ * Sert aussi à afficher la pièce "fantôme", qui montre où la pièce va atterrir
+ *
+ * @param {*} piece
+ * @param {*} fixedGrid
+ * @param {*} otherPieces
+ * @returns
+ */
+export const getDropPosition = (piece, fixedGrid, otherPieces) => {
+  if (!piece) {
+    return piece;
+  }
+
+  let row = piece.row;
+  while (isPositionFree(fixedGrid, otherPieces, piece.shape, row + 1, piece.col)) {
+    row += 1;
+  }
+
+  if (row === piece.row) {
+    return piece;
+  }
+  return { shape: piece.shape, row, col: piece.col };
+};
+
+/**
+ * Vérifie si la pièce repose sur le sol ou sur les pièces posées (et pas seulement sur la pièce d'un autre joueur).
+ * Dans ce cas le back la fixe tout de suite après une chute immédiate
+ *
+ * @param {*} piece
+ * @param {*} fixedGrid
+ * @returns
+ */
+export const isOnFixedGround = (piece, fixedGrid) => {
+  for (let i = 0; i < piece.shape.length; i++) {
+    for (let j = 0; j < piece.shape[i].length; j++) {
+      if (piece.shape[i][j] === 0) {
+        continue;
+      }
+      const gridY = piece.row + i + 1;
+      const gridX = piece.col + j;
+      if (gridY > fixedGrid.length - 1 || fixedGrid[gridY][gridX] !== 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+/**
+ * Applique l'action voulue ("left", "right", "down", "rotate" ou "drop") à la pièce du joueur.
  * Retourne la nouvelle pièce si le mouvement est possible, sinon la même pièce (comme le fait le back)
  *
  * @param {*} piece
@@ -97,6 +146,8 @@ export const applyAction = (piece, action, fixedGrid, otherPieces) => {
     case "rotate":
       newShape = rotateShape(piece.shape);
       break;
+    case "drop":
+      return getDropPosition(piece, fixedGrid, otherPieces);
     default:
       return piece;
   }
@@ -110,12 +161,14 @@ export const applyAction = (piece, action, fixedGrid, otherPieces) => {
 /**
  * Grille à afficher : la grille des pièces posées + la pièce en mouvement de chaque joueur.
  * Le joueur d'index i colorie ses cases avec la valeur i + 1 (comme dans le back)
+ * La pièce fantôme (ghost) est dessinée avec la valeur négative -(i + 1), seulement sur les cases encore vides
  *
  * @param {*} fixedGrid
  * @param {*} players tableau de joueurs { piece } (piece vaut null si le joueur n'a pas de pièce)
+ * @param {*} ghost { piece, playerIndex } ou null
  * @returns
  */
-export const buildDisplayGrid = (fixedGrid, players) => {
+export const buildDisplayGrid = (fixedGrid, players, ghost) => {
   const grid = fixedGrid.map((row) => [...row]);
 
   players.forEach((player, playerIndex) => {
@@ -131,6 +184,17 @@ export const buildDisplayGrid = (fixedGrid, players) => {
       });
     });
   });
+
+  if (ghost && ghost.piece) {
+    const { shape, row, col } = ghost.piece;
+    shape.forEach((shapeRow, i) => {
+      shapeRow.forEach((block, j) => {
+        if (block === 1 && grid[row + i][col + j] === 0) {
+          grid[row + i][col + j] = -(ghost.playerIndex + 1);
+        }
+      });
+    });
+  }
 
   return grid;
 };

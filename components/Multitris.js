@@ -4,14 +4,21 @@ import styles from "../styles/Multitris.module.css";
 import Modal from "antd/lib/modal";
 import { useRouter } from "next/router";
 import TouchControls from "./TouchControls";
-import { applyAction, buildDisplayGrid } from "../utils/multitrisPrediction";
+import {
+  applyAction,
+  buildDisplayGrid,
+  getDropPosition,
+  isOnFixedGround,
+} from "../utils/multitrisPrediction";
 
 // Toute la logique du jeu (déplacements, collisions, pièces, lignes, scores, fin de partie) est portée par le back.
 // Ce composant ne fait que : afficher la grille reçue, et envoyer au back les actions du joueur (gauche, droite, bas, rotation)
 // Pour que le jeu ne soit pas ralenti par la distance avec le back, la pièce du joueur est déplacée tout de suite à l'écran
 // (prédiction), puis recalée sur ce que le back confirme. Si le back refuse un mouvement, la pièce revient à sa vraie place
+// Il affiche aussi la pièce "fantôme" (où la pièce va atterrir) et les prochaines pièces du joueur, envoyées par le back
 
 const MAX_PENDING_ACTIONS = 50; // on garde au maximum 50 actions en attente de confirmation par le back
+const SOFT_DROP_INTERVAL = 60; // descente rapide : un pas toutes les 60 ms tant que la flèche bas reste appuyée
 
 function Multitris(props) {
   const router = useRouter();
@@ -21,6 +28,9 @@ function Multitris(props) {
   const serverStateRef = useRef(null); // Dernier état envoyé par le back (pièces posées + pièce de chaque joueur)
   const pendingActionsRef = useRef([]); // Actions envoyées que le back n'a pas encore confirmées : { seq, action }
   const nextSeqRef = useRef(1); // Numéro de la prochaine action envoyée
+  const softDropTimerRef = useRef(null); // Minuteur de la descente rapide (flèche bas maintenue)
+  const [nextPieces, setNextPieces] = useState([]); // Les prochaines pièces du joueur, envoyées par le back
+  const [myPlayerIndex, setMyPlayerIndex] = useState(0); // Index du joueur (donne sa couleur)
   const userIdRef = useRef(user._id); // Pour que les listeners socket connaissent le joueur
   userIdRef.current = user._id;
   const [partScores, setPartScores] = useState({});
@@ -58,8 +68,48 @@ function Multitris(props) {
   };
 
   /**
+   * Calcule où doit s'afficher la pièce du joueur : la pièce du back, à laquelle on ajoute les actions
+   * que le back n'a pas encore confirmées (prédiction). Retourne null si on n'a pas assez d'informations
+   */
+  const getMyPrediction = () => {
+    const serverState = serverStateRef.current;
+    if (!serverState || !serverState.fixedGrid) {
+      return null;
+    }
+
+    const players = serverState.players.map((player) => ({ ...player }));
+    const myIndex = players.findIndex(
+      (player) => String(player.id) === String(userIdRef.current)
+    );
+    if (myIndex === -1) {
+      return null;
+    }
+
+    // Les pièces des autres joueurs sont celles du dernier état reçu
+    const otherPieces = players
+      .filter((player, index) => index !== myIndex && player.piece)
+      .map((player) => player.piece);
+
+    // On rejoue sur la pièce du back les actions que le back n'a pas encore traitées
+    let myPiece = players[myIndex].piece;
+    let hasLanded = false; // true après une chute immédiate : la pièce est posée, la suivante n'existe pas encore à l'écran
+    pendingActionsRef.current.forEach((pending) => {
+      if (hasLanded || !myPiece) {
+        return;
+      }
+      myPiece = applyAction(myPiece, pending.action, serverState.fixedGrid, otherPieces);
+      if (pending.action === "drop" && isOnFixedGround(myPiece, serverState.fixedGrid)) {
+        hasLanded = true;
+      }
+    });
+
+    return { players, myIndex, myPiece, otherPieces, hasLanded, fixedGrid: serverState.fixedGrid };
+  };
+
+  /**
    * Calcule la grille à afficher à partir du dernier état du back :
-   * la pièce du joueur reçoit en plus les actions que le back n'a pas encore confirmées (prédiction)
+   * la pièce du joueur reçoit en plus les actions que le back n'a pas encore confirmées (prédiction),
+   * et on ajoute la pièce "fantôme" qui montre où elle va atterrir
    */
   const redrawGrid = () => {
     const serverState = serverStateRef.current;
@@ -73,37 +123,60 @@ function Multitris(props) {
       return;
     }
 
-    const players = serverState.players.map((player) => ({ ...player }));
-    const myIndex = players.findIndex(
-      (player) => String(player.id) === String(userIdRef.current)
-    );
-
-    if (myIndex !== -1) {
-      // Les pièces des autres joueurs sont celles du dernier état reçu
-      const otherPieces = players
-        .filter((player, index) => index !== myIndex && player.piece)
-        .map((player) => player.piece);
-
-      // On rejoue sur la pièce du back les actions que le back n'a pas encore traitées
-      let myPiece = players[myIndex].piece;
-      pendingActionsRef.current.forEach((pending) => {
-        myPiece = applyAction(myPiece, pending.action, serverState.fixedGrid, otherPieces);
-      });
-      players[myIndex].piece = myPiece;
+    const prediction = getMyPrediction();
+    if (!prediction) {
+      updateGrid(buildDisplayGrid(serverState.fixedGrid, serverState.players, null));
+      return;
     }
 
-    updateGrid(buildDisplayGrid(serverState.fixedGrid, players));
+    const { players, myIndex, myPiece, otherPieces, hasLanded, fixedGrid } = prediction;
+    players[myIndex].piece = myPiece;
+
+    // Pièce fantôme : la pièce du joueur tombée le plus bas possible (rien à montrer si elle vient d'être posée)
+    let ghost = null;
+    if (myPiece && !hasLanded) {
+      ghost = { piece: getDropPosition(myPiece, fixedGrid, otherPieces), playerIndex: myIndex };
+    }
+
+    updateGrid(buildDisplayGrid(fixedGrid, players, ghost));
   };
 
   /**
-   * Envoi au back de l'action voulue par le joueur : "left", "right", "down" ou "rotate".
+   * Vérifie si l'action est possible pour la pièce du joueur, telle qu'elle est affichée à l'écran
+   *
+   * @param {*} action
+   * @returns
+   */
+  const canMovePiece = (action) => {
+    const prediction = getMyPrediction();
+    if (!prediction || !prediction.myPiece || prediction.hasLanded) {
+      return false;
+    }
+
+    const movedPiece = applyAction(
+      prediction.myPiece,
+      action,
+      prediction.fixedGrid,
+      prediction.otherPieces
+    );
+    // applyAction renvoie la même pièce quand le mouvement est impossible
+    return movedPiece !== prediction.myPiece;
+  };
+
+  /**
+   * Envoi au back de l'action voulue par le joueur : "left", "right", "down", "rotate" ou "drop" (chute immédiate).
    * C'est le back qui vérifie si c'est possible et qui déplace vraiment la pièce.
    * L'action porte un numéro (seq) : le back le renvoie pour dire "j'ai traité ton action n°..."
    *
    * @param {*} action
+   * @param {*} onlyIfPossible si true, rien n'est envoyé quand le mouvement est impossible (pour la descente rapide)
    */
-  const emitPlayerAction = (action) => {
+  const emitPlayerAction = (action, onlyIfPossible = false) => {
     if (gameOver) {
+      return;
+    }
+
+    if (onlyIfPossible && !canMovePiece(action)) {
       return;
     }
 
@@ -125,6 +198,26 @@ function Multitris(props) {
     });
 
     redrawGrid(); // la pièce bouge tout de suite à l'écran
+  };
+
+  /**
+   * Descente rapide : tant que le joueur garde la flèche bas appuyée, la pièce descend d'un pas toutes les 60 ms.
+   * C'est plus rapide que la descente normale, mais ce n'est pas la chute immédiate (touche espace)
+   */
+  const startSoftDrop = () => {
+    if (softDropTimerRef.current) {
+      return;
+    }
+    emitPlayerAction("down", true);
+    softDropTimerRef.current = setInterval(() => emitPlayerAction("down", true), SOFT_DROP_INTERVAL);
+  };
+
+  /**
+   * Arrêt de la descente rapide (flèche bas relâchée, fenêtre quittée, fin de partie...)
+   */
+  const stopSoftDrop = () => {
+    clearInterval(softDropTimerRef.current);
+    softDropTimerRef.current = null;
   };
 
   /**
@@ -191,6 +284,8 @@ function Multitris(props) {
         (player) => String(player.id) === String(userIdRef.current)
       );
       if (me) {
+        setNextPieces(me.nextPieces || []);
+        setMyPlayerIndex(state.players.indexOf(me));
         pendingActionsRef.current = pendingActionsRef.current.filter(
           (pending) => pending.seq > me.lastSeq
         );
@@ -232,6 +327,7 @@ function Multitris(props) {
 
     // Nettoyage à la destruction
     return () => {
+      stopSoftDrop();
       currentSocket.off("game_state");
       currentSocket.off("part_scores");
       currentSocket.off("lines_cleared");
@@ -257,25 +353,48 @@ function Multitris(props) {
           break;
         case "ArrowDown":
           e.preventDefault();
-          emitPlayerAction("down");
+          startSoftDrop(); // descente rapide tant que la touche reste appuyée
           break;
         case "ArrowUp":
           e.preventDefault();
           emitPlayerAction("rotate");
           break;
+        case " ":
+          e.preventDefault();
+          if (!e.repeat) {
+            // chute immédiate : une seule fois par appui (pas de répétition si la touche reste appuyée)
+            emitPlayerAction("drop");
+          }
+          break;
         default:
           break;
       }
     };
+    const handleKeyUp = (e) => {
+      if (e.key === "ArrowDown") {
+        stopSoftDrop();
+      }
+    };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", stopSoftDrop); // si la fenêtre perd le focus, on ne reste pas bloqué en descente rapide
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", stopSoftDrop);
+      stopSoftDrop();
+    };
   }, [gameOver]);
 
   // Fonction pour obtenir la classe CSS d'une cellule
   const getCellClass = (cell, rowIndex, colIndex) => {
-    const baseClass = cell
-      ? `${styles.cell} ${styles[`filled${cell}`] || styles.filled}`
-      : `${styles.cell} ${styles.empty}`;
+    // Une valeur négative = pièce fantôme (la valeur donne le joueur, comme pour les cases remplies)
+    let baseClass = `${styles.cell} ${styles.empty}`;
+    if (cell < 0) {
+      baseClass = `${styles.cell} ${styles[`ghost${-cell}`] || styles.ghost1}`;
+    } else if (cell) {
+      baseClass = `${styles.cell} ${styles[`filled${cell}`] || styles.filled}`;
+    }
 
     // Ajouter une classe spéciale si la ligne est en explosion
     const explosionClass = explodingLines.has(rowIndex)
@@ -446,7 +565,9 @@ function Multitris(props) {
             onMoveLeft={() => emitPlayerAction("left")}
             onMoveRight={() => emitPlayerAction("right")}
             onRotate={() => emitPlayerAction("rotate")}
-            onDown={() => emitPlayerAction("down")}
+            onSoftDropStart={startSoftDrop}
+            onSoftDropStop={stopSoftDrop}
+            onDrop={() => emitPlayerAction("drop")}
           />
         )}
         </div>
@@ -457,6 +578,29 @@ function Multitris(props) {
 
         <div className={styles.gameContainer}>{gridToDisplay()}</div>
       </div>
+
+      {/* Les prochaines pièces du joueur, dans sa couleur */}
+      {!gameOver && nextPieces.length > 0 && (
+        <div className={styles.nextPiecesPanel}>
+          <p className={styles.nextPiecesTitle}>Prochaines pièces</p>
+          {nextPieces.map((shape, pieceIndex) => (
+            <div
+              key={pieceIndex}
+              className={styles.nextPiece}
+              style={{ gridTemplateColumns: `repeat(${shape[0].length}, var(--next-cell))` }}
+            >
+              {shape.map((shapeRow, rowIndex) =>
+                shapeRow.map((block, colIndex) => (
+                  <div
+                    key={`${rowIndex}-${colIndex}`}
+                    className={block ? styles[`filled${myPlayerIndex + 1}`] : styles.empty}
+                  ></div>
+                ))
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
