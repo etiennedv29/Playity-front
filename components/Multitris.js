@@ -4,15 +4,25 @@ import styles from "../styles/Multitris.module.css";
 import Modal from "antd/lib/modal";
 import { useRouter } from "next/router";
 import TouchControls from "./TouchControls";
+import { applyAction, buildDisplayGrid } from "../utils/multitrisPrediction";
 
 // Toute la logique du jeu (déplacements, collisions, pièces, lignes, scores, fin de partie) est portée par le back.
 // Ce composant ne fait que : afficher la grille reçue, et envoyer au back les actions du joueur (gauche, droite, bas, rotation)
+// Pour que le jeu ne soit pas ralenti par la distance avec le back, la pièce du joueur est déplacée tout de suite à l'écran
+// (prédiction), puis recalée sur ce que le back confirme. Si le back refuse un mouvement, la pièce revient à sa vraie place
+
+const MAX_PENDING_ACTIONS = 50; // on garde au maximum 50 actions en attente de confirmation par le back
 
 function Multitris(props) {
   const router = useRouter();
   const user = useSelector((state) => state.users.value);
   const [grid, setGrid] = useState([]);
   const gridRef = useRef([]); // Nécessaire pour que les listeners socket (créés une seule fois) lisent la grille à jour
+  const serverStateRef = useRef(null); // Dernier état envoyé par le back (pièces posées + pièce de chaque joueur)
+  const pendingActionsRef = useRef([]); // Actions envoyées que le back n'a pas encore confirmées : { seq, action }
+  const nextSeqRef = useRef(1); // Numéro de la prochaine action envoyée
+  const userIdRef = useRef(user._id); // Pour que les listeners socket connaissent le joueur
+  userIdRef.current = user._id;
   const [partScores, setPartScores] = useState({});
   const [gameOver, setGameOver] = useState(false);
   const [visibleModal, setVisibleModal] = useState(false);
@@ -48,8 +58,47 @@ function Multitris(props) {
   };
 
   /**
+   * Calcule la grille à afficher à partir du dernier état du back :
+   * la pièce du joueur reçoit en plus les actions que le back n'a pas encore confirmées (prédiction)
+   */
+  const redrawGrid = () => {
+    const serverState = serverStateRef.current;
+    if (!serverState) {
+      return;
+    }
+
+    // Le back n'envoie pas le détail des pièces : on affiche simplement sa grille
+    if (!serverState.fixedGrid) {
+      updateGrid(serverState.grid);
+      return;
+    }
+
+    const players = serverState.players.map((player) => ({ ...player }));
+    const myIndex = players.findIndex(
+      (player) => String(player.id) === String(userIdRef.current)
+    );
+
+    if (myIndex !== -1) {
+      // Les pièces des autres joueurs sont celles du dernier état reçu
+      const otherPieces = players
+        .filter((player, index) => index !== myIndex && player.piece)
+        .map((player) => player.piece);
+
+      // On rejoue sur la pièce du back les actions que le back n'a pas encore traitées
+      let myPiece = players[myIndex].piece;
+      pendingActionsRef.current.forEach((pending) => {
+        myPiece = applyAction(myPiece, pending.action, serverState.fixedGrid, otherPieces);
+      });
+      players[myIndex].piece = myPiece;
+    }
+
+    updateGrid(buildDisplayGrid(serverState.fixedGrid, players));
+  };
+
+  /**
    * Envoi au back de l'action voulue par le joueur : "left", "right", "down" ou "rotate".
-   * C'est le back qui vérifie si c'est possible et qui déplace la pièce
+   * C'est le back qui vérifie si c'est possible et qui déplace vraiment la pièce.
+   * L'action porte un numéro (seq) : le back le renvoie pour dire "j'ai traité ton action n°..."
    *
    * @param {*} action
    */
@@ -57,10 +106,25 @@ function Multitris(props) {
     if (gameOver) {
       return;
     }
+
+    const seq = nextSeqRef.current;
+    nextSeqRef.current += 1;
+
+    // L'action est gardée en attente jusqu'à ce que le back la confirme (seulement si le back sait gérer la prédiction)
+    if (serverStateRef.current?.fixedGrid) {
+      pendingActionsRef.current.push({ seq, action });
+      if (pendingActionsRef.current.length > MAX_PENDING_ACTIONS) {
+        pendingActionsRef.current.shift();
+      }
+    }
+
     socketRef.current.emit("player_action", {
       code: props.code, // identifiant unique de la partie
       action,
+      seq,
     });
+
+    redrawGrid(); // la pièce bouge tout de suite à l'écran
   };
 
   /**
@@ -118,9 +182,25 @@ function Multitris(props) {
   useEffect(() => {
     const currentSocket = socketRef.current;
 
-    // La grille complète (pièces posées + pièces en mouvement de tous les joueurs)
-    currentSocket.on("game_state", ({ grid }) => {
-      updateGrid(grid);
+    // L'état du jeu envoyé par le back : pièces posées + pièce en mouvement de chaque joueur
+    currentSocket.on("game_state", (state) => {
+      serverStateRef.current = state;
+
+      // Le back dit jusqu'à quelle action il a répondu : on ne garde que les actions qu'il n'a pas encore traitées
+      const me = state.players?.find(
+        (player) => String(player.id) === String(userIdRef.current)
+      );
+      if (me) {
+        pendingActionsRef.current = pendingActionsRef.current.filter(
+          (pending) => pending.seq > me.lastSeq
+        );
+        // Si la page a été rechargée en cours de partie, on repart après le dernier numéro connu du back
+        if (nextSeqRef.current <= me.lastSeq) {
+          nextSeqRef.current = me.lastSeq + 1;
+        }
+      }
+
+      redrawGrid();
     });
 
     // Le tableau des scores transmis depuis le serveur
@@ -143,6 +223,7 @@ function Multitris(props) {
         // si le back a bien envoyé le bon code?
         setGameOver(true);
         setVisibleModal(true);
+        pendingActionsRef.current = [];
       }
     });
 
