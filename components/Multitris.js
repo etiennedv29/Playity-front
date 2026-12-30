@@ -10,6 +10,7 @@ import {
   getDropPosition,
   isOnFixedGround,
 } from "../utils/multitrisPrediction";
+import { keepScreenAwake } from "../utils/wakeLock";
 
 // Toute la logique du jeu (déplacements, collisions, pièces, lignes, scores, fin de partie) est portée par le back.
 // Ce composant ne fait que : afficher la grille reçue, et envoyer au back les actions du joueur (gauche, droite, bas, rotation)
@@ -325,9 +326,17 @@ function Multitris(props) {
     // On prévient le back que l'écran de jeu est prêt : la partie démarre quand tous les joueurs le sont
     currentSocket.emit("player_ready", { code: props.code });
 
+    // Si la connexion est coupée puis rétablie en cours de partie (téléphone en veille, réseau instable...), le socket se
+    // reconnecte tout seul. On prévient alors le back, pour reprendre la partie et recevoir à nouveau l'état du jeu
+    const handleReconnect = () => {
+      currentSocket.emit("player_ready", { code: props.code });
+    };
+    currentSocket.on("connect", handleReconnect);
+
     // Nettoyage à la destruction
     return () => {
       stopSoftDrop();
+      currentSocket.off("connect", handleReconnect);
       currentSocket.off("game_state");
       currentSocket.off("part_scores");
       currentSocket.off("lines_cleared");
@@ -384,6 +393,15 @@ function Multitris(props) {
       window.removeEventListener("blur", stopSoftDrop);
       stopSoftDrop();
     };
+  }, [gameOver]);
+
+  // Sur téléphone, un écran qui s'éteint coupe la connexion du joueur : on garde l'écran allumé tant que la partie est en cours
+  useEffect(() => {
+    if (gameOver) {
+      return;
+    }
+    const stopKeepingScreenAwake = keepScreenAwake();
+    return () => stopKeepingScreenAwake();
   }, [gameOver]);
 
   // Fonction pour obtenir la classe CSS d'une cellule
